@@ -19,6 +19,8 @@ public class AreaEffect : ActiveSettings
 
     public bool CustomVFX = true;
     public ColorName Color = ColorName.Orange;
+    [Tooltip("Hide the CustomVFX bubble from players who aren't on the owner's team (spectators still see it), like vanilla jamming areas.")]
+    public bool HideFromEnemies = true;
     public BaseFilter? Filter = null;
     public List<BasicEffect> Effects = new();
     protected bool? _laststate = null;
@@ -29,6 +31,10 @@ public class AreaEffect : ActiveSettings
     private const string matproperty = "Color_67F96457";
     private Color? _oldcolor;
     private float _updateAccum = 0f;
+    // Renderers of the borrowed EWar bubble that we turned off, so exactly those get turned
+    // back on before it goes back to the pool (real jammers reuse it).
+    private readonly List<Renderer> _hiddenVfxRenderers = new();
+    private static readonly List<Renderer> _vfxRendererScratch = new();
 
     public Material? Material
     {
@@ -66,6 +72,7 @@ public class AreaEffect : ActiveSettings
         _oldcolor = Material?.GetColor(matproperty);
         Material?.SetColor(matproperty, GameColors.GetColor(Color));
         _updateAccum = 0f;
+        UpdateVfxVisibility();
     }
 
     public void StopFire()
@@ -78,10 +85,62 @@ public class AreaEffect : ActiveSettings
 
         if (_oldcolor != null)
             Material.SetColor(matproperty, _oldcolor.Value);
+        RestoreVfxVisibility(); // pooled object must go back visible
         //DestroyImmediate(_followingInstance);
         _followingInstance.RepoolSelf();
         _followingInstance = null;
         _oldcolor = null;
+    }
+
+    // Same rule vanilla uses for jamming areas (ActiveEWarEffect.CreateDisplayArea):
+    // shown only to the owner's team and to spectators.
+    protected bool VfxVisibleToLocalPlayer()
+    {
+        if (!HideFromEnemies)
+            return true;
+        // No local player (dedicated server, or not set up yet): nobody here to show it to.
+        // Checked first so the team check below never runs without a local player.
+        SkirmishGameManager gm = SkirmishGameManager.Instance;
+        if (gm == null || gm.LocalPlayer == null)
+            return false;
+        if (gm.LocalPlayer.IsSpectator)
+            return true;
+        ShipController owner = ShipController;
+        return owner != null && owner.OwnedBy != null && owner.OwnedBy.IsOnLocalPlayerTeam;
+    }
+
+    // Only ever turns renderers off, and later turns back on exactly the ones it turned off,
+    // so whatever vanilla does with the pooled jammer's visibility is left alone.
+    // Checked every update in case vanilla enables a renderer after Fire().
+    protected void UpdateVfxVisibility()
+    {
+        if (_followingInstance == null)
+            return;
+        if (VfxVisibleToLocalPlayer())
+        {
+            RestoreVfxVisibility();
+            return;
+        }
+        _followingInstance.GetComponentsInChildren(true, _vfxRendererScratch);
+        foreach (Renderer renderer in _vfxRendererScratch)
+        {
+            if (renderer.enabled)
+            {
+                renderer.enabled = false;
+                _hiddenVfxRenderers.Add(renderer);
+            }
+        }
+        _vfxRendererScratch.Clear();
+    }
+
+    protected void RestoreVfxVisibility()
+    {
+        foreach (Renderer renderer in _hiddenVfxRenderers)
+        {
+            if (renderer != null)
+                renderer.enabled = true;
+        }
+        _hiddenVfxRenderers.Clear();
     }
 
     // Start is called before the first frame update
@@ -154,6 +213,7 @@ public class AreaEffect : ActiveSettings
                 _updateAccum = 0f;
                 _followingInstance.transform.position = base.transform.position;
                 _followingInstance.transform.rotation = base.transform.rotation;
+                UpdateVfxVisibility();
             }
         }
     }
