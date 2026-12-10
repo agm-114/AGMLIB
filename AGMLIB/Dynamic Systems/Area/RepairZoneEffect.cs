@@ -20,9 +20,8 @@
 
 using System.Collections.Generic;
 using System.Linq;
-using System.Reflection;
+using Game.InventoryManagement;
 using Game;
-using Game.Units;
 using Lib.Dynamic_Systems.Area;
 using Mirror;
 using Munitions;
@@ -36,9 +35,6 @@ namespace AGMLIB.Dynamic_Systems.Area
     {
         [Tooltip("Seconds between supply charges and restore checks on the server. Clients check at least every 0.25 s.")]
         public float TickInterval = 1f;
-
-        [Tooltip("Also repair the ship carrying the zone (area triggers never detect their own ship).")]
-        public bool IncludeSelf = true;
 
         [Header("Repair (same meaning as a campaign station berth)")]
         [Range(0f, 1f)]
@@ -85,19 +81,17 @@ namespace AGMLIB.Dynamic_Systems.Area
 
         private class Tracked
         {
-            public readonly Dictionary<HullPart, float> PartHealth = new Dictionary<HullPart, float>(); // -1 = destroyed
+            public readonly Dictionary<HullPart, float> PartHealth = new(); // -1 = destroyed
             public IReadOnlyStat? CapWeSet;
             public float RestoreTimer;
             public bool WaitingForRestoreSupply;
         }
 
         // Only one zone per target ship charges and refills, so overlapping zones don't bill twice.
-        private static readonly Dictionary<Ship, RepairZoneEffect> _payer = new Dictionary<Ship, RepairZoneEffect>();
-        private static MethodInfo? _setCurrentMethod;
-        private static bool _warnedMissingSetCurrent;
+        private static readonly Dictionary<Ship, RepairZoneEffect> _payer = new();
 
-        private readonly Dictionary<Ship, Tracked> _applied = new Dictionary<Ship, Tracked>();
-        private readonly Dictionary<Ship, float> _leaving = new Dictionary<Ship, float>(); // clients only
+        private readonly Dictionary<Ship, Tracked> _applied = new();
+        private readonly Dictionary<Ship, float> _leaving = new(); // clients only
         private LiteralStatValue? _maxRepair;
         private float _maxRepairBuiltFor = -1f;
         private float _accum;
@@ -115,7 +109,7 @@ namespace AGMLIB.Dynamic_Systems.Area
 
         public override void FixedUpdate()
         {
-            if ((Object)(object)AreaEffect == (Object)null)
+            if (AreaEffect == null)
             {
                 return; // not in any AreaEffect's Effects list
             }
@@ -132,20 +126,11 @@ namespace AGMLIB.Dynamic_Systems.Area
             // Server applies the real rules; clients ignore supplies and only mirror the cap.
             _zoneOn = server ? IsActive : Active;
 
-            Targets.RemoveWhere(t => (Object)(object)t == (Object)null);
-            if (IncludeSelf && _zoneOn)
-            {
-                Ship? own = AreaEffect.Ship;
-                if ((Object)(object)own != (Object)null)
-                {
-                    Targets.Add(own);
-                }
-            }
-
+            Targets.RemoveWhere(t => t == null);
             // Release ships that died, finished their client grace time, or everything if off.
             foreach (Ship ship in _applied.Keys.ToList())
             {
-                bool gone = (Object)(object)ship == (Object)null || !_zoneOn;
+                bool gone = ship == null || !_zoneOn;
                 if (!gone && _leaving.TryGetValue(ship, out float releaseAt))
                 {
                     if (Targets.Contains(ship))
@@ -252,12 +237,12 @@ namespace AGMLIB.Dynamic_Systems.Area
         {
             ShipController other = ship.Controller;
             ShipController? mine = OwnController;
-            if ((Object)(object)other == (Object)null || (Object)(object)other.DCDispatcher == (Object)null
-                || (Object)(object)ship.Hull == (Object)null || (Object)(object)mine == (Object)null)
+            if (other == null || other.DCDispatcher == null
+                || ship.Hull == null || mine == null)
             {
                 return false;
             }
-            return other == mine || (int)mine.GetIFF((IPlayer)(object)other.OwnedBy) != 3; // 3 = enemy
+            return other == mine || mine.GetIFF(other.OwnedBy) != IFF.Enemy;
         }
 
         // ---------- repair cap / rate (mirrors StationDockingPoint) ----------
@@ -273,10 +258,10 @@ namespace AGMLIB.Dynamic_Systems.Area
                 }
                 if (_maxRepair == null || _maxRepairBuiltFor != value)
                 {
-                    _maxRepair = new LiteralStatValue(StatTable.GetStatInfo(MaxRepairStatName, out string _), value, 0f);
+                    _maxRepair = new LiteralStatValue(StatTable.GetStatInfo(MaxRepairStatName, out _), value, 0f);
                     _maxRepairBuiltFor = value;
                 }
-                return (IReadOnlyStat)_maxRepair;
+                return _maxRepair;
             }
         }
 
@@ -309,7 +294,7 @@ namespace AGMLIB.Dynamic_Systems.Area
             EnsureCap(ship, tracked);
             if (ComponentRepairRateBonus > 0f)
             {
-                ship.AddStatModifier((IModifierSource)this, new StatModifier(RateStat, 0f, Mathf.Clamp01(ComponentRepairRateBonus)));
+                ship.AddStatModifier(this, new StatModifier(RateStat, 0f, Mathf.Clamp01(ComponentRepairRateBonus)));
             }
             ship.Controller.DCDispatcher.ForceUpdate();
             SnapshotHealth(ship, tracked);
@@ -329,18 +314,18 @@ namespace AGMLIB.Dynamic_Systems.Area
                 return;
             }
             _applied.Remove(ship);
-            if ((Object)(object)ship == (Object)null)
+            if (ship == null)
             {
                 return;
             }
             BaseHull hull = ship.Hull;
-            if ((Object)(object)hull != (Object)null && tracked.CapWeSet != null && ReferenceEquals(hull.ComponentMaxRepair, tracked.CapWeSet))
+            if (hull != null && tracked.CapWeSet != null && ReferenceEquals(hull.ComponentMaxRepair, tracked.CapWeSet))
             {
-                hull.SetDockedStationRepairStat((IReadOnlyStat)null); // only if still ours
+                hull.SetDockedStationRepairStat(null); // only if still ours
             }
-            ship.RemoveStatModifier((IModifierSource)this, RateStat);
+            ship.RemoveStatModifier(this, RateStat);
             ShipController controller = ship.Controller;
-            if ((Object)(object)controller != (Object)null && (Object)(object)controller.DCDispatcher != (Object)null)
+            if (controller != null && controller.DCDispatcher != null)
             {
                 controller.DCDispatcher.ForceUpdate();
             }
@@ -351,7 +336,7 @@ namespace AGMLIB.Dynamic_Systems.Area
         private bool IsPayer(Ship ship)
         {
             if (_payer.TryGetValue(ship, out RepairZoneEffect other)
-                && (Object)(object)other != (Object)null && other != this
+                && other != null && other != this
                 && other.isActiveAndEnabled && other._applied.ContainsKey(ship)
                 && (other.ChargesAnything || !ChargesAnything))
             {
@@ -388,7 +373,7 @@ namespace AGMLIB.Dynamic_Systems.Area
                 }
                 if (locker.IsDestroyed)
                 {
-                    if ((Object)(object)toRebuild == (Object)null || locker.RestoresRemaining > toRebuild!.RestoresRemaining)
+                    if (toRebuild == null || locker.RestoresRemaining > toRebuild.RestoresRemaining)
                     {
                         toRebuild = locker;
                     }
@@ -406,7 +391,7 @@ namespace AGMLIB.Dynamic_Systems.Area
             {
                 toRebuild = null; // DC can restore the others itself
             }
-            if ((Object)(object)best == (Object)null && (Object)(object)toRebuild == (Object)null)
+            if (best == null && toRebuild == null)
             {
                 tracked.RestoreTimer = 0f; // lockers full: don't bank time
                 return;
@@ -430,51 +415,26 @@ namespace AGMLIB.Dynamic_Systems.Area
             }
 
             string done;
-            if ((Object)(object)toRebuild != (Object)null)
+            if (toRebuild != null)
             {
                 // Same call vanilla's restore job uses (HullPart.UnDestroy -> RPC to all clients).
-                toRebuild!.UnDestroy();
+                toRebuild.UnDestroy();
                 ship.Controller.DCDispatcher.ForceUpdate();
-                done = $"rebuilt destroyed {((Object)toRebuild).name}";
+                done = $"rebuilt destroyed {toRebuild.name}";
             }
             else
             {
-                int newCount = best!.RestoresRemaining + 1;
-                if (!SetRestoreCount(best, newCount))
+                DCLockerComponent locker = best!;
+                if (locker.RestoreStorage.DepositItems(GeneralItem.Restore, 1) != 1)
                 {
                     return;
                 }
-                done = $"restore added to {((Object)best).name} ({newCount}/{best.RestoreCapacity})";
+                done = $"restore added to {locker.name} ({locker.RestoresRemaining}/{locker.RestoreCapacity})";
             }
             source?.Withdraw((uint)cost);
             tracked.RestoreTimer = 0f;
             tracked.WaitingForRestoreSupply = false;
             Log(ship, $"{done}, cost {cost} supply");
-        }
-
-        // SingleItemContainer.SetCurrent marks it dirty and vanilla RPCs the new count to clients.
-        private static bool SetRestoreCount(DCLockerComponent locker, int value)
-        {
-            object storage = locker.RestoreStorage;
-            if (_setCurrentMethod == null || _setCurrentMethod.DeclaringType == null || !_setCurrentMethod.DeclaringType.IsInstanceOfType(storage))
-            {
-                _setCurrentMethod = null;
-                for (System.Type? t = storage.GetType(); t != null && _setCurrentMethod == null; t = t.BaseType)
-                {
-                    _setCurrentMethod = t.GetMethod("SetCurrent", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.DeclaredOnly, null, new[] { typeof(int) }, null);
-                }
-            }
-            if (_setCurrentMethod == null)
-            {
-                if (!_warnedMissingSetCurrent)
-                {
-                    Debug.LogWarning($"[RepairZone] SetCurrent(int) not found on {storage.GetType().FullName}; restores will not be refilled.");
-                    _warnedMissingSetCurrent = true;
-                }
-                return false;
-            }
-            _setCurrentMethod.Invoke(storage, new object[] { value });
-            return true;
         }
 
         // ---------- supplies ----------
@@ -498,7 +458,7 @@ namespace AGMLIB.Dynamic_Systems.Area
                     continue;
                 }
                 IMagazine source = feed.GetAmmoSource(ammo);
-                if (source != null && ((IQuantityHolder)source).QuantityAvailable >= minAmount)
+                if (source != null && source.QuantityAvailable >= minAmount)
                 {
                     return source;
                 }
@@ -544,7 +504,7 @@ namespace AGMLIB.Dynamic_Systems.Area
             }
             // AGMLIB's DiscreteReload withdraws whole units and carries the fraction over.
             // Capped at the stock, so it never asks for more than is there.
-            float available = Mathf.Max(0, ((IQuantityHolder)source).QuantityAvailable);
+            float available = Mathf.Max(0, source.QuantityAvailable);
             uint taken = DiscreteReload(Mathf.Min(gained * SupplyPerHP, available), source);
             Log(ship, $"restored {gained:F1} HP, withdrew {taken} supply");
         }
