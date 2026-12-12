@@ -1,20 +1,5 @@
-// RepairZoneEffect.cs - AGMLIB area effect: shipyard-style repair for ships in an AreaEffect.
-//
-// Add it to an AreaEffect's Effects list (or PulsedAreaEffect). AGMLIB handles the rest:
-// targets (trigger / pulse), the Filter (use a SimpleOwnerFilter: Friendly on, Enemy off),
-// activation conditions (e.g. activateHullComponentstate) and the bubble (CustomVFX + Color).
-// No display script needed.
-//
-// For each ship in the area it does what a campaign shipyard berth does
-// (Campaign.Stations.StationDockingPoint):
-//   - BaseHull.SetDockedStationRepairStat(cap)          -> raises how far DC can repair a part
-//   - Ship.AddStatModifier("damagecontrol-repairspeed") -> faster DC
-//   - DCDispatcher.ForceUpdate()
-// The ship's own DC teams do the repairing, so health changes go through vanilla code.
-// Optionally refills DC locker restores. Supplies are paid by the shipyard ship (server only).
-//
-// Runs on every peer like vanilla: heals are clamped by the cap on the server AND on each
-// client (HullPart.CallRpcDoHeal), so clients must have the cap whenever the server does.
+// The ship's own DC teams repair parts. Mirror the cap on clients because vanilla
+// clamps replicated healing there too. Only the server bills supplies and refills lockers.
 
 #nullable enable
 
@@ -79,9 +64,10 @@ namespace AGMLIB.Dynamic_Systems.Area
         // We deliberately do NOT call HullPart.ResetRepairFloorFromCurrent on release (vanilla
         // does on undock): for a zone that would let ships gain more cap per enter/leave cycle.
 
-        private class Tracked
+        private sealed class Tracked
         {
-            public readonly Dictionary<HullPart, float> PartHealth = new(); // -1 = destroyed
+            public Dictionary<HullPart, float>? PartHealth;
+            public float? ReleaseAt;
             public IReadOnlyStat? CapWeSet;
             public float RestoreTimer;
             public bool WaitingForRestoreSupply;
@@ -91,7 +77,7 @@ namespace AGMLIB.Dynamic_Systems.Area
         private static readonly Dictionary<Ship, RepairZoneEffect> _payer = new();
 
         private readonly Dictionary<Ship, Tracked> _applied = new();
-        private readonly Dictionary<Ship, float> _leaving = new(); // clients only
+        private readonly List<Ship> _pendingRelease = new();
         private LiteralStatValue? _maxRepair;
         private float _maxRepairBuiltFor = -1f;
         private float _accum;
@@ -111,7 +97,11 @@ namespace AGMLIB.Dynamic_Systems.Area
         {
             if (AreaEffect == null)
             {
-                return; // not in any AreaEffect's Effects list
+                if (_zoneOn)
+                {
+                    StopZone();
+                }
+                return;
             }
             bool server = NetworkServer.active;
             _accum += Time.fixedDeltaTime;
@@ -127,26 +117,7 @@ namespace AGMLIB.Dynamic_Systems.Area
             _zoneOn = server ? IsActive : Active;
 
             Targets.RemoveWhere(t => t == null);
-            // Release ships that died, finished their client grace time, or everything if off.
-            foreach (Ship ship in _applied.Keys.ToList())
-            {
-                bool gone = ship == null || !_zoneOn;
-                if (!gone && _leaving.TryGetValue(ship, out float releaseAt))
-                {
-                    if (Targets.Contains(ship))
-                    {
-                        _leaving.Remove(ship); // came back in
-                    }
-                    else
-                    {
-                        gone = Time.time >= releaseAt;
-                    }
-                }
-                if (gone)
-                {
-                    Release(ship);
-                }
-            }
+            ReleaseExpiredShips();
             if (!_zoneOn)
             {
                 return;
@@ -160,7 +131,32 @@ namespace AGMLIB.Dynamic_Systems.Area
             base.FixedUpdate(); // -> TargetFixedUpdate for each target
         }
 
-        // Called by AreaUpdate right after a ship enters (and when the area turns on).
+        private void ReleaseExpiredShips()
+        {
+            // Release mutates _applied, so collect removals before processing them.
+            foreach (var entry in _applied)
+            {
+                if (!_zoneOn || !entry.Key || entry.Value.ReleaseAt <= Time.time)
+                {
+                    _pendingRelease.Add(entry.Key);
+                }
+            }
+            foreach (Ship ship in _pendingRelease)
+            {
+                Release(ship);
+            }
+            _pendingRelease.Clear();
+        }
+
+        public override void Enter(MonoBehaviour target)
+        {
+            base.Enter(target);
+            if (target is Ship ship && _applied.TryGetValue(ship, out Tracked tracked))
+            {
+                tracked.ReleaseAt = null;
+            }
+        }
+
         public override void ApplyEffect(Ship target)
         {
             if (_zoneOn && !_applied.ContainsKey(target) && IsValidTarget(target))
@@ -173,6 +169,7 @@ namespace AGMLIB.Dynamic_Systems.Area
         {
             if (!IsValidTarget(ship))
             {
+                Release(ship);
                 return;
             }
             if (!_applied.TryGetValue(ship, out Tracked tracked))
@@ -189,14 +186,12 @@ namespace AGMLIB.Dynamic_Systems.Area
             {
                 return;
             }
+            // Keep each paying zone's baseline current even while another zone pays.
+            float gained = TrackRepairs(ship, tracked);
             if (IsPayer(ship))
             {
-                Charge(ship, tracked);
+                Charge(ship, gained);
                 RefillRestores(ship, tracked, _elapsed);
-            }
-            else
-            {
-                SnapshotHealth(ship, tracked); // another zone pays; stay ready to take over
             }
         }
 
@@ -210,7 +205,7 @@ namespace AGMLIB.Dynamic_Systems.Area
         public override void Exit(MonoBehaviour target)
         {
             base.Exit(target);
-            if (target is Ship ship && _applied.ContainsKey(ship))
+            if (target is Ship ship && _applied.TryGetValue(ship, out Tracked tracked))
             {
                 if (NetworkServer.active)
                 {
@@ -218,23 +213,28 @@ namespace AGMLIB.Dynamic_Systems.Area
                 }
                 else
                 {
-                    _leaving[ship] = Time.time + ClientReleaseDelay;
+                    tracked.ReleaseAt ??= Time.time + ClientReleaseDelay;
                 }
             }
         }
 
-        private void OnDisable()
+        private void OnDisable() => StopZone();
+
+        private void StopZone()
         {
             IsActive = false;
-            foreach (Ship ship in _applied.Keys.ToList())
-            {
-                Release(ship);
-            }
+            _zoneOn = false;
+            _accum = 0f;
+            ReleaseExpiredShips();
         }
 
         // Safety net in case the area's Filter lets enemies through.
         private bool IsValidTarget(Ship ship)
         {
+            if (ship == null)
+            {
+                return false;
+            }
             ShipController other = ship.Controller;
             ShipController? mine = OwnController;
             if (other == null || other.DCDispatcher == null
@@ -297,14 +297,16 @@ namespace AGMLIB.Dynamic_Systems.Area
                 ship.AddStatModifier(this, new StatModifier(RateStat, 0f, Mathf.Clamp01(ComponentRepairRateBonus)));
             }
             ship.Controller.DCDispatcher.ForceUpdate();
-            SnapshotHealth(ship, tracked);
+            if (NetworkServer.active)
+            {
+                TrackRepairs(ship, tracked);
+            }
             _applied[ship] = tracked;
             Log(ship, $"entered zone (cap set: {tracked.CapWeSet != null})");
         }
 
         private void Release(Ship ship)
         {
-            _leaving.Remove(ship);
             if (_payer.TryGetValue(ship, out RepairZoneEffect payer) && payer == this)
             {
                 _payer.Remove(ship);
@@ -348,18 +350,8 @@ namespace AGMLIB.Dynamic_Systems.Area
 
         // ---------- restores (server only; vanilla syncs the count to clients) ----------
 
-        private void RefillRestores(Ship ship, Tracked tracked, float elapsed)
+        private static DCLockerComponent? SelectRestoreLocker(Ship ship)
         {
-            if (SecondsPerRestore <= 0f)
-            {
-                return;
-            }
-            tracked.RestoreTimer = Mathf.Min(tracked.RestoreTimer + elapsed, SecondsPerRestore);
-            if (tracked.RestoreTimer < SecondsPerRestore)
-            {
-                return;
-            }
-
             // Lockers with no restore storage, or built to hold 0, are ignored.
             DCLockerComponent? best = null;      // working locker missing the most restores
             DCLockerComponent? toRebuild = null; // destroyed locker, used only if none work
@@ -387,11 +379,24 @@ namespace AGMLIB.Dynamic_Systems.Area
                     bestMissing = missing;
                 }
             }
-            if (anyWorking)
+            // A working locker can restore the others, even when it is full.
+            return anyWorking ? best : toRebuild;
+        }
+
+        private void RefillRestores(Ship ship, Tracked tracked, float elapsed)
+        {
+            if (SecondsPerRestore <= 0f)
             {
-                toRebuild = null; // DC can restore the others itself
+                return;
             }
-            if (best == null && toRebuild == null)
+            tracked.RestoreTimer = Mathf.Min(tracked.RestoreTimer + elapsed, SecondsPerRestore);
+            if (tracked.RestoreTimer < SecondsPerRestore)
+            {
+                return;
+            }
+
+            DCLockerComponent? locker = SelectRestoreLocker(ship);
+            if (locker == null)
             {
                 tracked.RestoreTimer = 0f; // lockers full: don't bank time
                 return;
@@ -415,16 +420,15 @@ namespace AGMLIB.Dynamic_Systems.Area
             }
 
             string done;
-            if (toRebuild != null)
+            if (locker.IsDestroyed)
             {
                 // Same call vanilla's restore job uses (HullPart.UnDestroy -> RPC to all clients).
-                toRebuild.UnDestroy();
+                locker.UnDestroy();
                 ship.Controller.DCDispatcher.ForceUpdate();
-                done = $"rebuilt destroyed {toRebuild.name}";
+                done = $"rebuilt destroyed {locker.name}";
             }
             else
             {
-                DCLockerComponent locker = best!;
                 if (locker.RestoreStorage.DepositItems(GeneralItem.Restore, 1) != 1)
                 {
                     return;
@@ -468,32 +472,37 @@ namespace AGMLIB.Dynamic_Systems.Area
 
         private bool HasRepairSupplies() => RepairAmmoFilter == null || GetSupplySource(RepairAmmoFilter) != null;
 
-        private static float PartHP(HullPart part) => part.IsDestroyed ? -1f : part.CurrentHealth;
-
-        private static void SnapshotHealth(Ship ship, Tracked tracked)
+        private float TrackRepairs(Ship ship, Tracked tracked)
         {
-            tracked.PartHealth.Clear();
-            foreach (HullPart part in ship.Hull.AllParts.Values)
+            if (RepairAmmoFilter == null || SupplyPerHP <= 0f)
             {
-                tracked.PartHealth[part] = PartHP(part);
+                tracked.PartHealth = null;
+                return 0f;
             }
-        }
 
-        // Charges for HP gained per part since the last tick. Parts destroyed last tick are
-        // skipped, so HP from a restore is free.
-        private void Charge(Ship ship, Tracked tracked)
-        {
+            var health = tracked.PartHealth ??= new Dictionary<HullPart, float>();
             float gained = 0f;
             foreach (HullPart part in ship.Hull.AllParts.Values)
             {
-                float now = PartHP(part);
-                if (tracked.PartHealth.TryGetValue(part, out float before) && before >= 0f && now > before)
+                // A rebuilt part starts a new baseline. Restores are billed separately.
+                if (part.IsDestroyed)
+                {
+                    health.Remove(part);
+                    continue;
+                }
+                float now = part.CurrentHealth;
+                if (health.TryGetValue(part, out float before) && now > before)
                 {
                     gained += now - before;
                 }
-                tracked.PartHealth[part] = now;
+                health[part] = now;
             }
-            if (gained <= 0f || RepairAmmoFilter == null || SupplyPerHP <= 0f)
+            return gained;
+        }
+
+        private void Charge(Ship ship, float gained)
+        {
+            if (gained <= 0f)
             {
                 return;
             }
