@@ -41,6 +41,7 @@
 
         [HideInInspector]
         public HashSet<TargetObject> Targets = new();
+        private bool _clearedOnDeactivation;
 
         public override void Enter(MonoBehaviour target)
         {
@@ -55,36 +56,35 @@
 
         public override void AreaUpdate()
         {
+            bool active = Active;
+            if (!active && _clearedOnDeactivation)
+                return;
+
+            _clearedOnDeactivation = !active;
             foreach (TargetObject target in Targets)
             {
-                if (Active)
-                    this.ApplyEffect(target);
+                if (target == null)
+                    continue;
+
+                if (active)
+                    ApplyEffect(target);
                 else
-                    this.ClearEffect(target);
+                    ClearEffect(target);
             }
         }
-
 
         public override void FixedUpdate()
         {
-            //Debug.LogError($"Fixed Update Active:{Active} Ingame:{AreaEffect.InGame} Shipcontroller Null:{AreaEffect.EditorShipController == null}");
-            //if(AreaEffect.InGame)
-            //    Debug.LogError($"Formation:{AreaEffect.EditorShipController.InFormation}");
+            if (!Active)
+                return;
 
-            if (Active)
+            _clearedOnDeactivation = false;
+            foreach (TargetObject target in Targets)
             {
-                //Debug.LogError("Generic Fixed Update");
-
-                foreach (TargetObject target in Targets)
-                {
-                    if (target == null)
-                        continue;
+                if (target != null)
                     TargetFixedUpdate(target);
-                }
             }
-
         }
-
 
         public virtual void TargetFixedUpdate(TargetObject target)
         {
@@ -97,11 +97,11 @@
 
         public override void Exit(MonoBehaviour target)
         {
-            if (target is TargetObject targetObject)
-                Targets.Remove(targetObject);
+            if (target is TargetObject typed && Targets.Remove(typed) && typed && !_clearedOnDeactivation)
+                OnTargetExit(typed);
         }
 
-
-
+        // Effects that need a grace period can defer cleanup after membership ends.
+        protected virtual void OnTargetExit(TargetObject target) => ClearEffect(target);
     }
 }
