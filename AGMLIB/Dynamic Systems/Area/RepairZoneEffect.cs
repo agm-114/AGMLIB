@@ -113,7 +113,7 @@ namespace AGMLIB.Dynamic_Systems.Area
         {
             foreach (var entry in _applied)
             {
-                if (!_zoneOn || !entry.Key || entry.Value.ReleaseAt <= Time.time)
+                if (!_zoneOn || !entry.Key || (entry.Value.ReleaseAt <= Time.time && !Targets.Contains(entry.Key)))
                     _pendingRelease.Add(entry.Key);
             }
             foreach (Ship ship in _pendingRelease)
@@ -121,23 +121,12 @@ namespace AGMLIB.Dynamic_Systems.Area
             _pendingRelease.Clear();
         }
 
-        public override void Enter(MonoBehaviour target)
+        protected override void OnTargetExit(Ship ship)
         {
-            base.Enter(target);
-            if (target is Ship ship && _applied.TryGetValue(ship, out Tracked tracked))
-                tracked.ReleaseAt = null;
-        }
-
-        public override void Exit(MonoBehaviour target)
-        {
-            base.Exit(target);
-            if (target is not Ship ship || !_applied.TryGetValue(ship, out Tracked tracked))
-                return;
-
             if (NetworkServer.active)
-                ClearEffect(ship);
-            else
-                tracked.ReleaseAt ??= Time.time + ClientReleaseDelay;
+                base.OnTargetExit(ship);
+            else if (_applied.TryGetValue(ship, out Tracked tracked))
+                tracked.ReleaseAt = Time.time + ClientReleaseDelay;
         }
 
         public override void ApplyEffect(Ship ship)

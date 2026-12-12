@@ -97,19 +97,19 @@ namespace AGMLIB.Dynamic_Systems.Area
     public class MissileJammingEffect : GenericSeekerEffect
     {
 
-        public ReceivedJamming GetJammingSources(RuntimeMissileSeeker seeker) => (seeker as RuntimeBeamSeeker)?.Internals().JammingSources;
+        public ReceivedJamming? GetJammingSources(RuntimeMissileSeeker seeker) => (seeker as RuntimeBeamSeeker)?.Internals().JammingSources;
 
 
         public override void ApplyEffect(ModularMissile target)
         {
             foreach (RuntimeMissileSeeker seeker in GetSeekers(target))
-                GetJammingSources(seeker).AddSource(this);
+                GetJammingSources(seeker)?.AddSource(this);
         }
 
         public override void ClearEffect(ModularMissile target)
         {
             foreach (RuntimeMissileSeeker seeker in GetSeekers(target))
-                GetJammingSources(seeker).RemoveSource(this);
+                GetJammingSources(seeker)?.RemoveSource(this);
         }
 
     }
