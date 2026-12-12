@@ -45,9 +45,6 @@ namespace AGMLIB.Dynamic_Systems.Area
         [Tooltip("Ammo that pays for restores. Empty = uses the Repair Ammo Filter.")]
         public BaseFilter? RestoreAmmoFilter;
 
-        [Header("Debug")]
-        public bool VerboseLog = false;
-
         public string ZoneName = "Repair zone";
 
         string IModifierSource.SourceName => ZoneName;
@@ -167,7 +164,7 @@ namespace AGMLIB.Dynamic_Systems.Area
                 _applied.Add(ship, tracked);
                 if (ComponentRepairRateBonus > 0f)
                     ship.AddStatModifier(this, new StatModifier(RateStat, 0f, Mathf.Clamp01(ComponentRepairRateBonus)));
-                Log(ship, "entered zone");
+                Common.Trace(this, $"{ship.name} entered the repair zone");
             }
 
             // Undocking clears the cap even if the ship is still inside this zone.
@@ -182,7 +179,7 @@ namespace AGMLIB.Dynamic_Systems.Area
             if (entering || !IsPayer(ship))
                 return;
 
-            Charge(ship, gained);
+            Charge(gained);
             RefillRestores(ship, tracked);
         }
 
@@ -219,7 +216,7 @@ namespace AGMLIB.Dynamic_Systems.Area
             ship.RemoveStatModifier(this, RateStat);
             if (ship.Controller != null && ship.Controller.DCDispatcher != null)
                 ship.Controller.DCDispatcher.ForceUpdate();
-            Log(ship, "left zone");
+            Common.Trace(this, $"{ship.name} left the repair zone");
         }
 
         // A zone that costs supplies takes over from a free one, so overlap can't make repair free.
@@ -288,7 +285,7 @@ namespace AGMLIB.Dynamic_Systems.Area
             if (cost > 0 && source == null)
             {
                 if (!tracked.WaitingForRestoreSupply)
-                    Log(ship, $"waiting for {cost} units of {RestoreFilter?.name}");
+                    Common.Trace(this, $"{ship.name} waiting for {cost} units of {RestoreFilter?.name}");
                 tracked.WaitingForRestoreSupply = true;
                 return;
             }
@@ -304,7 +301,7 @@ namespace AGMLIB.Dynamic_Systems.Area
             source?.Withdraw((uint)cost);
             tracked.RestoreTimer = 0f;
             tracked.WaitingForRestoreSupply = false;
-            Log(ship, $"serviced {locker.name}, cost {cost} supply");
+            Common.Trace(this, $"{ship.name} serviced {locker.name}, cost {cost} supply");
         }
 
         private BaseFilter? RestoreFilter => RestoreAmmoFilter != null ? RestoreAmmoFilter : RepairAmmoFilter;
@@ -354,7 +351,7 @@ namespace AGMLIB.Dynamic_Systems.Area
             return gained;
         }
 
-        private void Charge(Ship ship, float gained)
+        private void Charge(float gained)
         {
             if (gained <= 0f)
                 return;
@@ -364,16 +361,7 @@ namespace AGMLIB.Dynamic_Systems.Area
             // AGMLIB's DiscreteReload withdraws whole units and carries the fraction over.
             // Capped at the stock, so it never asks for more than is there.
             float available = Mathf.Max(0, source.QuantityAvailable);
-            uint taken = DiscreteReload(Mathf.Min(gained * SupplyPerHP, available), source);
-            Log(ship, $"restored {gained:F1} HP, withdrew {taken} supply");
-        }
-
-        private void Log(Ship ship, string message)
-        {
-            if (VerboseLog)
-            {
-                Debug.Log($"[RepairZone] {ship.name}: {message} (server={NetworkServer.active})");
-            }
+            DiscreteReload(Mathf.Min(gained * SupplyPerHP, available), source);
         }
     }
 }
